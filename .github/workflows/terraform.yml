@@ -1,243 +1,185 @@
-name: Terraform Dev CI/CD
+name: Terraform CI/CD
+
 on:
   push:
     branches:
       - main
-      - feature/**
+      - "feature/**"
+
   pull_request:
     branches:
       - main
-  workflow_dispatch: null
+
+  workflow_dispatch:
+
 permissions:
   contents: read
   id-token: write
-  pull-requests: write
+
 env:
-  TF_VERSION: 1.9.8
-  WORKING_DIR: env/dev
-  TF_IN_AUTOMATION: "true"
+  TF_VERSION: "1.9.8"
+  WORKING_DIR: "environments/preprod"
+
 jobs:
+
+  # ==========================================================
+  # FEATURE BRANCH / PULL REQUEST
+  # ONLY PLAN
+  # ==========================================================
+
   terraform-plan:
-    name: Terraform Plan + Security Scan
-    if: |
-      github.event_name == 'pull_request' || (
+    name: Terraform Plan
+
+    if: >
+      github.event_name == 'pull_request' ||
+      (
         github.event_name == 'push' &&
         startsWith(github.ref, 'refs/heads/feature/')
       )
+
     runs-on: ubuntu-latest
+
     steps:
+
+      # --------------------------------------------------------
+      # 1. CHECKOUT CODE
+      # --------------------------------------------------------
+
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      # --------------------------------------------------------
+      # 2. SETUP TERRAFORM
+      # --------------------------------------------------------
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
-      - name: Terraform Version
-        run: terraform version
-      - name: Azure Login with OIDC
+
+      # --------------------------------------------------------
+      # 3. AZURE LOGIN
+      # --------------------------------------------------------
+
+      - name: Azure Login
         uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Create Reports Directory
-        run: mkdir -p reports
-      - name: Terraform Format Check
-        working-directory: ${{ env.WORKING_DIR }}
-        run: terraform fmt -check -recursive
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --------------------------------------------------------
+      # 4. TERRAFORM INIT
+      # --------------------------------------------------------
+
       - name: Terraform Init
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform init -input=false
+
+      # --------------------------------------------------------
+      # 5. TERRAFORM FMT
+      # --------------------------------------------------------
+
+      - name: Terraform Format Check
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform fmt -check -recursive
+
+      # --------------------------------------------------------
+      # 6. TERRAFORM VALIDATE
+      # --------------------------------------------------------
+
       - name: Terraform Validate
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform validate
-      - name: Setup TFLint
-        uses: terraform-linters/setup-tflint@v4
-        with:
-          tflint_version: latest
-      - name: Run TFLint
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          set +e
 
-          tflint --init
+      # --------------------------------------------------------
+      # 7. TERRAFORM PLAN
+      # --------------------------------------------------------
 
-          tflint \
-            --format json \
-            > "${GITHUB_WORKSPACE}/reports/tflint.json"
-
-          TFLINT_EXIT=$?
-
-          echo "TFLint exit code: ${TFLINT_EXIT}"
-
-          exit 0
-      - name: Run tfsec
-        uses: aquasecurity/tfsec-action@v1.0.3
-        with:
-          working_directory: ${{ env.WORKING_DIR }}
-          format: json
-          out: ${{ github.workspace }}/reports/tfsec.json
-          soft_fail: true
-      - name: Setup Infracost
-        uses: infracost/actions/setup@v3
-        with:
-          api-key: ${{ secrets.INFRACOST_API_KEY }}
-      - name: Run Infracost
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          infracost breakdown \
-            --path . \
-            --format json \
-            --out-file "${GITHUB_WORKSPACE}/reports/infracost.json"
       - name: Terraform Plan
         working-directory: ${{ env.WORKING_DIR }}
-        run: |
-          terraform plan \
-            -input=false \
-            -out=tfplan
-      - name: Generate Terraform Plan JSON
-        working-directory: ${{ env.WORKING_DIR }}
-        run: |
-          terraform show \
-            -json \
-            tfplan \
-            > "${GITHUB_WORKSPACE}/reports/terraform-plan.json"
-      - name: Create Report Summary
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "# Terraform DevSecOps Reports"
-            echo ""
-            echo "Branch: ${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-            echo ""
-            echo "## Reports"
-            echo "- TFLint: reports/tflint.json"
-            echo "- tfsec: reports/tfsec.json"
-            echo "- Infracost: reports/infracost.json"
-            echo "- Terraform Plan: reports/terraform-plan.json"
-          } > reports/README.md
-      - name: Upload Plan and Security Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: terraform-feature-plan-reports
-          path: reports/
-          retention-days: 14
+        run: terraform plan -input=false
+
+
+  # ==========================================================
+  # MAIN BRANCH
+  # PLAN + APPLY
+  # ==========================================================
+
   terraform-apply:
-    name: Terraform Apply - Dev
-    if: |
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Terraform Apply
+
+    if: >
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main'
+
     runs-on: ubuntu-latest
-    environment:
-      name: dev
+
     steps:
+
+      # --------------------------------------------------------
+      # 1. CHECKOUT CODE
+      # --------------------------------------------------------
+
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      # --------------------------------------------------------
+      # 2. SETUP TERRAFORM
+      # --------------------------------------------------------
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
-      - name: Terraform Version
-        run: terraform version
-      - name: Azure Login with OIDC
+
+      # --------------------------------------------------------
+      # 3. AZURE LOGIN
+      # --------------------------------------------------------
+
+      - name: Azure Login
         uses: azure/login@v2
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Create Reports Directory
-        run: mkdir -p reports
-      - name: Terraform Format Check
-        working-directory: ${{ env.WORKING_DIR }}
-        run: terraform fmt -check -recursive
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --------------------------------------------------------
+      # 4. TERRAFORM INIT
+      # --------------------------------------------------------
+
       - name: Terraform Init
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform init -input=false
+
+      # --------------------------------------------------------
+      # 5. TERRAFORM FMT
+      # --------------------------------------------------------
+
+      - name: Terraform Format Check
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform fmt -check -recursive
+
+      # --------------------------------------------------------
+      # 6. TERRAFORM VALIDATE
+      # --------------------------------------------------------
+
       - name: Terraform Validate
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform validate
-      - name: Setup TFLint
-        uses: terraform-linters/setup-tflint@v4
-        with:
-          tflint_version: latest
-      - name: Run TFLint
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          set +e
 
-          tflint --init
+      # --------------------------------------------------------
+      # 7. TERRAFORM PLAN
+      # --------------------------------------------------------
 
-          tflint \
-            --format json \
-            > "${GITHUB_WORKSPACE}/reports/tflint.json"
-
-          TFLINT_EXIT=$?
-
-          echo "TFLint exit code: ${TFLINT_EXIT}"
-
-          exit 0
-      - name: Run tfsec
-        uses: aquasecurity/tfsec-action@v1.0.3
-        with:
-          working_directory: ${{ env.WORKING_DIR }}
-          format: json
-          out: ${{ github.workspace }}/reports/tfsec.json
-          soft_fail: true
-      - name: Setup Infracost
-        uses: infracost/actions/setup@v3
-        with:
-          api-key: ${{ secrets.INFRACOST_API_KEY }}
-      - name: Run Infracost
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          infracost breakdown \
-            --path . \
-            --format json \
-            --out-file "${GITHUB_WORKSPACE}/reports/infracost.json"
       - name: Terraform Plan
         working-directory: ${{ env.WORKING_DIR }}
-        run: |
-          terraform plan \
-            -input=false \
-            -out=tfplan
-      - name: Generate Terraform Plan JSON
-        working-directory: ${{ env.WORKING_DIR }}
-        run: |
-          terraform show \
-            -json \
-            tfplan \
-            > "${GITHUB_WORKSPACE}/reports/terraform-plan.json"
+        run: terraform plan -input=false -out=tfplan
+
+      # --------------------------------------------------------
+      # 8. TERRAFORM APPLY
+      # --------------------------------------------------------
+
       - name: Terraform Apply
         working-directory: ${{ env.WORKING_DIR }}
-        run: |
-          terraform apply \
-            -input=false \
-            -auto-approve \
-            tfplan
-      - name: Create Apply Report Summary
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "# Terraform Dev Apply Reports"
-            echo ""
-            echo "Branch: ${GITHUB_REF_NAME}"
-            echo ""
-            echo "## Reports"
-            echo "- TFLint: reports/tflint.json"
-            echo "- tfsec: reports/tfsec.json"
-            echo "- Infracost: reports/infracost.json"
-            echo "- Terraform Plan: reports/terraform-plan.json"
-          } > reports/README.md
-      - name: Upload Apply Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: terraform-main-apply-reports
-          path: reports/
-          retention-days: 14
+        run: terraform apply -input=false -auto-approve tfplan
